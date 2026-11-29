@@ -119,6 +119,7 @@ final class ChallengeStore: ObservableObject {
             }
         }
         let rankMetric = (d["rankMetric"] as? String).flatMap(Metric.init(rawValue:))
+        let linkURL = (d["linkURL"] as? String).flatMap { URL(string: $0) }
         return Challenge(
             id: doc.documentID,
             title: title,
@@ -128,11 +129,19 @@ final class ChallengeStore: ObservableObject {
             metrics: metrics,
             hasLeaderboard: d["hasLeaderboard"] as? Bool ?? true,
             rankMetric: rankMetric,
-            prize: d["prize"] as? String ?? ""
+            prize: d["prize"] as? String ?? "",
+            linkURL: linkURL,
+            linkTitle: d["linkTitle"] as? String ?? "Learn more"
         )
     }
 
     func isEnrolled(_ challenge: Challenge) -> Bool { enrolledIDs.contains(challenge.id) }
+
+    /// The challenge running right now (window includes today). If several are
+    /// open, the one ending soonest — i.e. the current "challenge of the month".
+    var currentChallenge: Challenge? {
+        challenges.filter(\.isOpen).min { $0.endDate < $1.endDate }
+    }
 
     // MARK: Per-challenge leaderboard
 
@@ -247,11 +256,52 @@ final class ChallengeStore: ObservableObject {
         await loadWalkingLeaderboard()
     }
 
+    /// Reconcile challenge scores after a walk is EDITED or DELETED. For each
+    /// enrolled challenge whose window contains the walk's date, adjust the score
+    /// by (new contribution − old contribution) under that challenge's rank metric.
+    ///
+    /// For an edit, pass the walk's old values and its new values.
+    /// For a delete, pass the old values and set `deleted: true` (new = 0, and the
+    /// "walks logged" metric also drops by 1).
+    func reconcileWalkChange(date: Date,
+                             oldDistanceMeters: Double?, oldPhotoCount: Int,
+                             newDistanceMeters: Double?, newPhotoCount: Int,
+                             deleted: Bool) async {
+        guard let uid = Auth.auth().currentUser?.uid else { return }
+        for challenge in challenges where enrolledIDs.contains(challenge.id) {
+            guard challenge.hasLeaderboard, let metric = challenge.effectiveRankMetric else { continue }
+            guard date >= challenge.startDate && date <= challenge.endDate else { continue }
+
+            let oldValue = metric.value(distanceMeters: oldDistanceMeters, photoCount: oldPhotoCount)
+            let newValue = deleted ? 0
+                : metric.value(distanceMeters: newDistanceMeters, photoCount: newPhotoCount)
+            let delta = newValue - oldValue
+            guard delta != 0 else { continue }
+
+            do {
+                // Clamp at zero so a score can't go negative from rounding.
+                let snap = try await db.collection("challenges").document(challenge.id)
+                    .collection("enrollments").document(uid).getDocument()
+                let current = snap.data()?["score"] as? Double ?? 0
+                let updated = max(0, current + delta)
+                try await db.collection("challenges").document(challenge.id)
+                    .collection("enrollments").document(uid).setData([
+                        "score": updated,
+                        "updatedAt": FieldValue.serverTimestamp()
+                    ], merge: true)
+                await loadLeaderboard(for: challenge)
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        }
+        await loadWalkingLeaderboard()
+    }
+
     // MARK: Admin: create / edit a challenge (no code / repo push needed)
 
     private func fields(title: String, summary: String, start: Date, end: Date,
                         metrics: Set<Metric>, hasLeaderboard: Bool, rankMetric: Metric?,
-                        prize: String) -> [String: Any] {
+                        prize: String, linkURLString: String, linkTitle: String) -> [String: Any] {
         var data: [String: Any] = [
             "title": title.trimmingCharacters(in: .whitespacesAndNewlines),
             "summary": summary.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -263,6 +313,17 @@ final class ChallengeStore: ObservableObject {
         ]
         if hasLeaderboard, let rankMetric, metrics.contains(rankMetric) {
             data["rankMetric"] = rankMetric.rawValue
+        }
+        let trimmedLink = linkURLString.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedLink.isEmpty {
+            // Accept "example.com" by prepending https:// when no scheme is given.
+            let normalized = trimmedLink.contains("://") ? trimmedLink : "https://\(trimmedLink)"
+            data["linkURL"] = normalized
+            data["linkTitle"] = linkTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? "Learn more" : linkTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        } else {
+            data["linkURL"] = FieldValue.delete()
+            data["linkTitle"] = FieldValue.delete()
         }
         return data
     }
@@ -282,10 +343,11 @@ final class ChallengeStore: ObservableObject {
 
     func createChallenge(title: String, summary: String, start: Date, end: Date,
                          metrics: Set<Metric>, hasLeaderboard: Bool, rankMetric: Metric?,
-                         prize: String) async -> Bool {
+                         prize: String, linkURLString: String = "", linkTitle: String = "") async -> Bool {
         guard validate(title: title, start: start, end: end, metrics: metrics) else { return false }
         var data = fields(title: title, summary: summary, start: start, end: end,
-                          metrics: metrics, hasLeaderboard: hasLeaderboard, rankMetric: rankMetric, prize: prize)
+                          metrics: metrics, hasLeaderboard: hasLeaderboard, rankMetric: rankMetric,
+                          prize: prize, linkURLString: linkURLString, linkTitle: linkTitle)
         data["createdAt"] = FieldValue.serverTimestamp()
         do {
             try await db.collection("challenges").addDocument(data: data)
@@ -299,10 +361,11 @@ final class ChallengeStore: ObservableObject {
 
     func updateChallenge(id: String, title: String, summary: String, start: Date, end: Date,
                          metrics: Set<Metric>, hasLeaderboard: Bool, rankMetric: Metric?,
-                         prize: String) async -> Bool {
+                         prize: String, linkURLString: String = "", linkTitle: String = "") async -> Bool {
         guard validate(title: title, start: start, end: end, metrics: metrics) else { return false }
         var data = fields(title: title, summary: summary, start: start, end: end,
-                          metrics: metrics, hasLeaderboard: hasLeaderboard, rankMetric: rankMetric, prize: prize)
+                          metrics: metrics, hasLeaderboard: hasLeaderboard, rankMetric: rankMetric,
+                          prize: prize, linkURLString: linkURLString, linkTitle: linkTitle)
         // When a leaderboard is turned off, drop any stale rank metric.
         if !hasLeaderboard { data["rankMetric"] = FieldValue.delete() }
         data["updatedAt"] = FieldValue.serverTimestamp()

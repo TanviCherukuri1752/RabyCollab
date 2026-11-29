@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 
+
 /// Opens the camera (falls back to the photo library on the Simulator).
 struct CameraPicker: UIViewControllerRepresentable {
     var onImage: (UIImage) -> Void

@@ -65,6 +65,82 @@ final class WalkStore: ObservableObject {
         }
     }
 
+    /// Edit an existing walk: change the (manually entered) distance, the note,
+    /// and/or remove photos. Adjusts the all-time walking total by the distance
+    /// delta so the leaderboard stays correct.
+    ///
+    /// Note: this does NOT retro-adjust challenge leaderboard scores, which were
+    /// counted when the walk was first saved. Challenge standings reflect activity
+    /// as it was logged.
+    func updateWalk(_ walk: Walk, newDistanceMeters: Double?, newNote: String,
+                    removedPhotoURLs: [String]) async -> Bool {
+        guard let user = Auth.auth().currentUser else { return false }
+        saving = true
+        defer { saving = false }
+        do {
+            let remaining = walk.photoURLs.filter { !removedPhotoURLs.contains($0) }
+            var data: [String: Any] = [
+                "note": newNote.trimmingCharacters(in: .whitespacesAndNewlines),
+                "photoURLs": remaining
+            ]
+            if let newDistanceMeters {
+                data["distanceMeters"] = newDistanceMeters
+            } else {
+                data["distanceMeters"] = FieldValue.delete()
+            }
+            try await db.collection("walks").document(walk.id).setData(data, merge: true)
+
+            // Best-effort: delete the removed images from Storage.
+            for url in removedPhotoURLs {
+                if let ref = try? storage.reference(forURL: url) {
+                    try? await ref.delete()
+                }
+            }
+
+            // Keep the all-time total in sync with the distance change.
+            let delta = (newDistanceMeters ?? 0) - (walk.distanceMeters ?? 0)
+            if delta != 0 { await adjustWalkStats(uid: user.uid, deltaMeters: delta) }
+
+            await load()
+            return true
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    /// Delete a walk entirely, along with its photos, and decrement the totals.
+    func deleteWalk(_ walk: Walk) async -> Bool {
+        guard let user = Auth.auth().currentUser else { return false }
+        saving = true
+        defer { saving = false }
+        do {
+            try await db.collection("walks").document(walk.id).delete()
+            for url in walk.photoURLs {
+                if let ref = try? storage.reference(forURL: url) { try? await ref.delete() }
+            }
+            await adjustWalkStats(uid: user.uid, deltaMeters: -(walk.distanceMeters ?? 0), walkDelta: -1)
+            await load()
+            return true
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    /// Apply a signed change to the public walking totals (used by edit/delete).
+    private func adjustWalkStats(uid: String, deltaMeters: Double, walkDelta: Int = 0) async {
+        var fields: [String: Any] = ["updatedAt": FieldValue.serverTimestamp()]
+        if deltaMeters != 0 { fields["totalMeters"] = FieldValue.increment(deltaMeters) }
+        if walkDelta != 0 { fields["totalWalks"] = FieldValue.increment(Int64(walkDelta)) }
+        guard fields.count > 1 else { return }
+        do {
+            try await db.collection("walkerStats").document(uid).setData(fields, merge: true)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
     /// Keeps a public per-user total for the all-time walking leaderboard.
     /// This holds only the walker's name and running totals, never the raw walks,
     /// so the leaderboard can be public while individual walks stay private.

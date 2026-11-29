@@ -69,6 +69,8 @@ struct Challenge: Identifiable {
     let hasLeaderboard: Bool    // admin chooses whether to rank participants
     let rankMetric: Metric?     // which tracked metric the leaderboard ranks by
     let prize: String
+    let linkURL: URL?           // optional "learn more" / sign-up link
+    let linkTitle: String       // label for the link (defaults to "Learn more")
 
     var isOpen: Bool {
         let now = Date()

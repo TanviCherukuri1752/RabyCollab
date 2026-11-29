@@ -15,6 +15,7 @@ struct RootView: View {
             case .ready: MainTabs()
             }
         }
+        .fontDesign(.rounded)   // rounded sans-serif throughout the app
         .preferredColorScheme((AppearanceMode(rawValue: appearanceRaw) ?? .system).colorScheme)
         .alert("Oops", isPresented: Binding(get: { auth.errorMessage != nil },
                                             set: { if !$0 { auth.errorMessage = nil } })) {
@@ -25,17 +26,37 @@ struct RootView: View {
 
 // MARK: - Logo
 
-/// Shows the RABY logo image asset ("RabyLogo") if it's in the asset catalog,
-/// otherwise falls back to an SF Symbol so the app still builds without it.
+/// Shows the RABY logo. Uses a dark-specific asset ("RabyLogoDark") in dark mode
+/// if you add one; otherwise shows the normal logo on a rounded tile so its white
+/// background blends instead of glaring on a black screen. Falls back to an SF
+/// Symbol if no image asset exists, so the app still builds without one.
 struct RabyLogo: View {
     var size: CGFloat = 120
+    @Environment(\.colorScheme) private var scheme
+
+    private var assetName: String? {
+        if scheme == .dark, UIImage(named: "RabyLogoDark") != nil { return "RabyLogoDark" }
+        if UIImage(named: "RabyLogo") != nil { return "RabyLogo" }
+        return nil
+    }
+
     var body: some View {
-        if UIImage(named: "RabyLogo") != nil {
-            Image("RabyLogo").resizable().scaledToFit()
-                .frame(width: size, height: size)
-        } else {
-            Image(systemName: "pawprint.circle.fill")
-                .font(.system(size: size * 0.8)).foregroundStyle(.orange)
+        Group {
+            if let assetName {
+                let hasDarkVariant = (assetName == "RabyLogoDark")
+                Image(assetName).resizable().scaledToFit()
+                    .padding(size * 0.08)
+                    // In dark mode, if we only have the white-background logo, sit it
+                    // on a rounded light tile so it reads as intentional, not a glare.
+                    .background(
+                        RoundedRectangle(cornerRadius: size * 0.18)
+                            .fill((scheme == .dark && !hasDarkVariant) ? Color(white: 0.96) : Color.clear)
+                    )
+                    .frame(width: size, height: size)
+            } else {
+                Image(systemName: "pawprint.circle.fill")
+                    .font(.system(size: size * 0.8)).foregroundStyle(Color.rabyOrange)
+            }
         }
     }
 }
@@ -55,12 +76,12 @@ struct LoginView: View {
             Button { Task { await auth.signInWithGoogle() } } label: {
                 Label("Continue with Google", systemImage: "g.circle.fill").frame(maxWidth: .infinity)
             }
-            .buttonStyle(.borderedProminent).controlSize(.large)
+            .buttonStyle(.borderedProminent).tint(Color.rabyOrange).controlSize(.large)
 
             Button { auth.signInWithFacebook() } label: {
                 Label("Continue with Facebook", systemImage: "f.circle.fill").frame(maxWidth: .infinity)
             }
-            .buttonStyle(.borderedProminent).tint(.blue).controlSize(.large)
+            .buttonStyle(.borderedProminent).tint(Color.rabyOrange).controlSize(.large)
 
             Text("You must be at least 13. We ask for your name and email to set up your account. Your walks are private.")
                 .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
@@ -134,18 +155,23 @@ struct ProfileSetupView: View {
 
 // MARK: - Tabs
 
+/// Tabs, with a shared selection so Home can jump to the Challenges tab.
+enum AppTab: Hashable { case home, walk, history, challenges, settings }
+
 struct MainTabs: View {
     @StateObject private var store = WalkStore()
     @StateObject private var challenges = ChallengeStore()
+    @State private var selection: AppTab = .home
 
     var body: some View {
-        TabView {
-            HomeView().tabItem { Label("Home", systemImage: "house") }
-            WalkView().tabItem { Label("Walk", systemImage: "figure.walk") }
-            HistoryView().tabItem { Label("History", systemImage: "list.bullet") }
-            ChallengesView().tabItem { Label("Challenges", systemImage: "trophy") }
-            SettingsView().tabItem { Label("Settings", systemImage: "gearshape") }
+        TabView(selection: $selection) {
+            HomeView(selection: $selection).tabItem { Label("Home", systemImage: "house") }.tag(AppTab.home)
+            WalkView().tabItem { Label("Walk", systemImage: "figure.walk") }.tag(AppTab.walk)
+            HistoryView().tabItem { Label("History", systemImage: "list.bullet") }.tag(AppTab.history)
+            ChallengesView().tabItem { Label("Challenges", systemImage: "trophy") }.tag(AppTab.challenges)
+            SettingsView().tabItem { Label("Settings", systemImage: "gearshape") }.tag(AppTab.settings)
         }
+        .tint(Color.rabyOrange)
         .environmentObject(store)
         .environmentObject(challenges)
     }
@@ -154,6 +180,8 @@ struct MainTabs: View {
 // MARK: - Home
 
 struct HomeView: View {
+    @Binding var selection: AppTab
+    @EnvironmentObject var challenges: ChallengeStore
     private let website = URL(string: "https://sites.google.com/view/the-raby-collab/home")!
     private let instagram = URL(string: "https://www.instagram.com/therabycollab/")!
 
@@ -164,21 +192,60 @@ struct HomeView: View {
             Text("Welcome").font(.system(size: 44, weight: .bold))
             Text("The RABY Collab").font(.title3).foregroundStyle(.secondary)
             Spacer()
+
+            challengesRow
+
             VStack(spacing: 14) {
                 Link(destination: website) {
                     Label("Visit our website", systemImage: "globe").frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent).controlSize(.large)
+                .buttonStyle(.bordered).controlSize(.large).tint(Color.rabyOrange)
 
                 Link(destination: instagram) {
                     Label("Follow us on Instagram", systemImage: "camera").frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.bordered).controlSize(.large).tint(.pink)
+                .buttonStyle(.bordered).controlSize(.large).tint(Color.rabyOrange)
             }
             .padding(.horizontal)
             .padding(.bottom, 24)
         }
         .padding()
+        .task { await challenges.load() }
+    }
+
+    /// Small round button + description to the right, naming the current
+    /// challenge of the month when one is running.
+    private var challengesRow: some View {
+        Button { selection = .challenges } label: {
+            HStack(spacing: 14) {
+                ZStack {
+                    Circle().fill(Color.rabyOrange)
+                    Image(systemName: "trophy.fill")
+                        .font(.system(size: 22)).foregroundStyle(.white)
+                }
+                .frame(width: 52, height: 52)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Check out our challenges")
+                        .font(.subheadline.bold()).foregroundStyle(.primary)
+                    if let c = challenges.currentChallenge {
+                        Text("This month: \(c.title)")
+                            .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    } else {
+                        Text("See what's running now")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+            }
+            .padding(.vertical, 8)
+            .padding(.horizontal, 12)
+            .background(RoundedRectangle(cornerRadius: 16).fill(Color(.secondarySystemBackground)))
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal)
+        .padding(.bottom, 8)
     }
 }
 
@@ -197,6 +264,7 @@ struct WalkView: View {
     @State private var note = ""
     @State private var showCamera = false
     @State private var savedMessage: String?
+    @State private var paceWarning: String?
 
     var body: some View {
         VStack(spacing: 24) {
@@ -252,6 +320,10 @@ struct WalkView: View {
         }
         .padding()
         .sheet(isPresented: $showCamera) { CameraPicker { photos.append($0) } }
+        .alert("Check your distance", isPresented: Binding(get: { paceWarning != nil },
+                                                           set: { if !$0 { paceWarning = nil } })) {
+            Button("Re-enter", role: .cancel) {}
+        } message: { Text(paceWarning ?? "") }
         .alert("Couldn't save", isPresented: Binding(get: { store.errorMessage != nil },
                                                      set: { if !$0 { store.errorMessage = nil } })) {
             Button("OK", role: .cancel) {}
@@ -275,23 +347,40 @@ struct WalkView: View {
         note = ""
         manualMilesText = ""
         startDate = .now
-        if trackDistance && !manualEntry { tracker.start() }
+        if trackDistance && !manualEntry {
+            tracker.start()
+            // So we can nudge them if they stop moving mid-walk.
+            Notifier.requestAuthorization()
+        }
         UIApplication.shared.isIdleTimerDisabled = true
     }
 
     private func finish() async {
         guard let start = startDate else { return }
-        tracker.stop()
+        let elapsed = Date().timeIntervalSince(start)
         // Manual entry wins if chosen; otherwise use GPS distance when available.
         let distance: Double?
         if manualEntry {
             let miles = Double(manualMilesText.trimmingCharacters(in: .whitespaces)) ?? 0
+            // Sanity check: flag a pace faster than any human (even a fast runner).
+            // 3 min/mile ≈ 20 mph is beyond elite running, so anything faster is
+            // almost certainly a typo. Walking slowly has no lower bound.
+            if miles > 0, elapsed > 0 {
+                let minutesPerMile = (elapsed / 60) / miles
+                if minutesPerMile < 3 {
+                    paceWarning = String(format:
+                        "That's %.1f miles in %@ — faster than humanly possible. Please re-enter your distance.",
+                        miles, elapsed.clock)
+                    return   // don't stop the timer or save; let them fix it
+                }
+            }
             distance = miles > 0 ? miles * Metric.metersPerMile : nil
         } else if trackDistance && !tracker.denied {
             distance = tracker.distanceMeters
         } else {
             distance = nil
         }
+        tracker.stop()
         let photoCount = photos.count
         if await store.save(start: start, end: .now, distanceMeters: distance, note: note, photos: photos) {
             // Auto-count this walk toward every open challenge the user is enrolled in.
@@ -314,28 +403,7 @@ struct HistoryView: View {
     var body: some View {
         NavigationStack {
             List(store.walks) { walk in
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(walk.start.formatted(date: .abbreviated, time: .shortened)).font(.headline)
-                    Text("\(walk.duration.clock)" + (walk.distanceMeters.map { " • \($0.milesText)" } ?? ""))
-                        .foregroundStyle(.secondary)
-                    if !walk.note.isEmpty {
-                        Text(walk.note).font(.subheadline)
-                    }
-                    if !walk.photoURLs.isEmpty {
-                        ScrollView(.horizontal) {
-                            HStack {
-                                ForEach(walk.photoURLs, id: \.self) { url in
-                                    Button { viewerURL = url } label: {
-                                        AsyncImage(url: URL(string: url)) { $0.resizable().scaledToFill() }
-                                            placeholder: { Color.gray.opacity(0.2) }
-                                            .frame(width: 80, height: 80).clipShape(RoundedRectangle(cornerRadius: 8))
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                            }
-                        }
-                    }
-                }
+                WalkRow(walk: walk) { viewerURL = $0 }
             }
             .overlay { if store.walks.isEmpty { Text("No walks yet").foregroundStyle(.secondary) } }
             .navigationTitle("My Walks")
@@ -345,6 +413,156 @@ struct HistoryView: View {
                                  set: { viewerURL = $0?.url })) { item in
                 PhotoViewer(urlString: item.url)
             }
+        }
+    }
+}
+
+/// One walk in the history list. Extracted from HistoryView so the Swift
+/// type-checker has a small, fast expression to compile.
+private struct WalkRow: View {
+    let walk: Walk
+    let onTapPhoto: (String) -> Void
+
+    private var subtitle: String {
+        var s = walk.duration.clock
+        if let miles = walk.distanceMeters?.milesText { s += " • \(miles)" }
+        return s
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(walk.start.formatted(date: .abbreviated, time: .shortened)).font(.headline)
+                Spacer()
+                NavigationLink("Edit") { WalkEditView(walk: walk) }
+                    .font(.subheadline).foregroundStyle(Color.rabyOrange)
+            }
+            Text(subtitle).foregroundStyle(.secondary)
+            if !walk.note.isEmpty {
+                Text(walk.note).font(.subheadline)
+            }
+            if !walk.photoURLs.isEmpty {
+                photos
+            }
+        }
+    }
+
+    private var photos: some View {
+        ScrollView(.horizontal) {
+            HStack {
+                ForEach(walk.photoURLs, id: \.self) { url in
+                    Button { onTapPhoto(url) } label: {
+                        AsyncImage(url: URL(string: url)) { $0.resizable().scaledToFill() }
+                            placeholder: { Color.gray.opacity(0.2) }
+                            .frame(width: 80, height: 80).clipShape(RoundedRectangle(cornerRadius: 8))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Edit a walk
+
+struct WalkEditView: View {
+    @EnvironmentObject var store: WalkStore
+    @EnvironmentObject var challenges: ChallengeStore
+    @Environment(\.dismiss) private var dismiss
+    let walk: Walk
+
+    @State private var note: String
+    @State private var milesText: String
+    @State private var hadDistance: Bool
+    @State private var removed: Set<String> = []
+    @State private var confirmDelete = false
+
+    init(walk: Walk) {
+        self.walk = walk
+        _note = State(initialValue: walk.note)
+        _hadDistance = State(initialValue: walk.distanceMeters != nil)
+        _milesText = State(initialValue: walk.miles.map { String(format: "%.2f", $0) } ?? "")
+    }
+
+    var body: some View {
+        Form {
+            Section("Note") {
+                TextField("How was the walk?", text: $note, axis: .vertical).lineLimit(2...5)
+            }
+
+            Section {
+                HStack {
+                    TextField("Miles", text: $milesText).keyboardType(.decimalPad)
+                    Text("mi").foregroundStyle(.secondary)
+                }
+            } header: {
+                Text("Distance")
+            } footer: {
+                Text(hadDistance
+                     ? "Edit the miles for this walk. Clearing it removes the distance."
+                     : "This walk had no distance. You can add one here.")
+            }
+
+            if !walk.photoURLs.isEmpty {
+                Section("Photos") {
+                    ForEach(walk.photoURLs, id: \.self) { url in
+                        HStack {
+                            AsyncImage(url: URL(string: url)) { $0.resizable().scaledToFill() }
+                                placeholder: { Color.gray.opacity(0.2) }
+                                .frame(width: 56, height: 56).clipShape(RoundedRectangle(cornerRadius: 8))
+                                .opacity(removed.contains(url) ? 0.3 : 1)
+                            Spacer()
+                            if removed.contains(url) {
+                                Button("Undo") { removed.remove(url) }
+                            } else {
+                                Button(role: .destructive) { removed.insert(url) } label: {
+                                    Label("Remove", systemImage: "trash")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Section {
+                Button(store.saving ? "Saving…" : "Save changes") { Task { await save() } }
+                    .disabled(store.saving)
+                Button("Delete this walk", role: .destructive) { confirmDelete = true }
+            }
+        }
+        .navigationTitle("Edit Walk")
+        .navigationBarTitleDisplayMode(.inline)
+        .fontDesign(.rounded)
+        .confirmationDialog("Delete this walk and its photos?", isPresented: $confirmDelete,
+                            titleVisibility: .visible) {
+            Button("Delete", role: .destructive) {
+                Task {
+                    if await store.deleteWalk(walk) {
+                        // Pull this walk's contribution back out of any challenge standings.
+                        await challenges.reconcileWalkChange(
+                            date: walk.start,
+                            oldDistanceMeters: walk.distanceMeters, oldPhotoCount: walk.photoURLs.count,
+                            newDistanceMeters: nil, newPhotoCount: 0, deleted: true)
+                        dismiss()
+                    }
+                }
+            }
+        }
+    }
+
+    private func save() async {
+        let trimmed = milesText.trimmingCharacters(in: .whitespaces)
+        let newMeters: Double? = trimmed.isEmpty ? nil : (Double(trimmed).map { $0 * Metric.metersPerMile })
+        let newPhotoCount = walk.photoURLs.filter { !removed.contains($0) }.count
+        let ok = await store.updateWalk(walk, newDistanceMeters: newMeters, newNote: note,
+                                        removedPhotoURLs: Array(removed))
+        if ok {
+            // Adjust challenge standings by the change in this walk's contribution.
+            await challenges.reconcileWalkChange(
+                date: walk.start,
+                oldDistanceMeters: walk.distanceMeters, oldPhotoCount: walk.photoURLs.count,
+                newDistanceMeters: newMeters, newPhotoCount: newPhotoCount, deleted: false)
+            dismiss()
         }
     }
 }
@@ -372,6 +590,7 @@ struct PhotoViewer: View {
             .padding()
             .navigationTitle("Photo")
             .navigationBarTitleDisplayMode(.inline)
+            .fontDesign(.rounded)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
                 ToolbarItem(placement: .primaryAction) {
@@ -558,10 +777,15 @@ struct ChallengeDetailView: View {
         List {
             Section {
                 if !challenge.summary.isEmpty { Text(challenge.summary) }
+                if let url = challenge.linkURL {
+                    Link(destination: url) {
+                        Label(challenge.linkTitle, systemImage: "link").foregroundStyle(Color.rabyOrange)
+                    }
+                }
                 LabeledContent("Dates", value: dateRange(challenge))
                 LabeledContent("Tracks", value: challenge.metrics.map(\.label).joined(separator: ", "))
                 if !challenge.prize.isEmpty {
-                    Label(challenge.prize, systemImage: "gift.fill").foregroundStyle(.orange)
+                    Label(challenge.prize, systemImage: "gift.fill").foregroundStyle(Color.rabyOrange)
                 }
             }
 
@@ -690,6 +914,8 @@ struct ChallengeEditorView: View {
     @State private var title = ""
     @State private var summary = ""
     @State private var prize = ""
+    @State private var linkURLString = ""
+    @State private var linkTitle = ""
     @State private var metrics: Set<Metric> = [.miles]
     @State private var hasLeaderboard = true
     @State private var rankMetric: Metric = .miles
@@ -706,6 +932,18 @@ struct ChallengeEditorView: View {
                     TextField("Title (e.g. November: Walk the Most Miles)", text: $title)
                     TextField("Short description", text: $summary, axis: .vertical).lineLimit(2...4)
                     TextField("Prize", text: $prize)
+                }
+
+                Section {
+                    TextField("Link URL (e.g. the sign-up form)", text: $linkURLString)
+                        .keyboardType(.URL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    TextField("Link label (e.g. Fill out the form)", text: $linkTitle)
+                } header: {
+                    Text("Link (optional)")
+                } footer: {
+                    Text("Attach a URL — a sign-up form, guidelines, or a page with more detail. It shows as a tappable link on the challenge.")
                 }
 
                 Section {
@@ -753,6 +991,7 @@ struct ChallengeEditorView: View {
                 }
             }
             .navigationTitle(editing == nil ? "New Challenge" : "Edit Challenge")
+            .fontDesign(.rounded)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
             }
@@ -765,6 +1004,8 @@ struct ChallengeEditorView: View {
         title = c.title
         summary = c.summary
         prize = c.prize
+        linkURLString = c.linkURL?.absoluteString ?? ""
+        linkTitle = c.linkTitle == "Learn more" ? "" : c.linkTitle
         metrics = Set(c.metrics)
         hasLeaderboard = c.hasLeaderboard
         rankMetric = c.effectiveRankMetric ?? c.metrics.first ?? .miles
@@ -780,11 +1021,13 @@ struct ChallengeEditorView: View {
         if let c = editing {
             ok = await challenges.updateChallenge(
                 id: c.id, title: title, summary: summary, start: start, end: end,
-                metrics: metrics, hasLeaderboard: hasLeaderboard, rankMetric: rank, prize: prize)
+                metrics: metrics, hasLeaderboard: hasLeaderboard, rankMetric: rank, prize: prize,
+                linkURLString: linkURLString, linkTitle: linkTitle)
         } else {
             ok = await challenges.createChallenge(
                 title: title, summary: summary, start: start, end: end,
-                metrics: metrics, hasLeaderboard: hasLeaderboard, rankMetric: rank, prize: prize)
+                metrics: metrics, hasLeaderboard: hasLeaderboard, rankMetric: rank, prize: prize,
+                linkURLString: linkURLString, linkTitle: linkTitle)
         }
         if ok { dismiss() }
     }
