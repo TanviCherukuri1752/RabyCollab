@@ -1,4 +1,5 @@
 import UIKit
+import Combine
 import FirebaseAuth
 import FirebaseFirestore
 import FirebaseStorage
@@ -67,13 +68,17 @@ final class WalkStore: ObservableObject {
     /// Keeps a public per-user total for the all-time walking leaderboard.
     /// This holds only the walker's name and running totals, never the raw walks,
     /// so the leaderboard can be public while individual walks stay private.
+    /// `onWalkingBoard` (stored on the user profile) decides whether this person
+    /// appears on the public board; totals are kept regardless.
     private func updateWalkStats(uid: String, addedMeters: Double) async {
         do {
             let profile = try await db.collection("users").document(uid).getDocument()
             let name = profile.data()?["name"] as? String ?? "Walker"
+            let onBoard = profile.data()?["onWalkingBoard"] as? Bool ?? true
             try await db.collection("walkerStats").document(uid).setData([
                 "uid": uid,
                 "name": name,
+                "onWalkingBoard": onBoard,
                 "totalMeters": FieldValue.increment(addedMeters),
                 "totalWalks": FieldValue.increment(Int64(1)),
                 "updatedAt": FieldValue.serverTimestamp()

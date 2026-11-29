@@ -46,6 +46,15 @@ enum Metric: String, CaseIterable, Identifiable {
         default:      return "\(Int(value)) \(unit)"
         }
     }
+
+    /// A single walk's contribution to this metric.
+    func value(distanceMeters: Double?, photoCount: Int) -> Double {
+        switch self {
+        case .miles:  return (distanceMeters ?? 0) / Metric.metersPerMile
+        case .walks:  return 1
+        case .photos: return Double(photoCount)
+        }
+    }
 }
 
 /// A RABYCollab challenge users can enroll in. Created and edited by admins,

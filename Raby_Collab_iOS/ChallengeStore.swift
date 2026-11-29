@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 import FirebaseAuth
 import FirebaseFirestore
 
@@ -47,8 +48,10 @@ final class ChallengeStore: ObservableObject {
     func loadWalkingLeaderboard() async {
         do {
             let snap = try await db.collection("walkerStats").getDocuments()
-            walkingLeaderboard = snap.documents.map { doc -> LeaderboardEntry in
+            walkingLeaderboard = snap.documents.compactMap { doc -> LeaderboardEntry? in
                 let d = doc.data()
+                // Only show people who opted in. Default true for older docs.
+                guard d["onWalkingBoard"] as? Bool ?? true else { return nil }
                 let meters = d["totalMeters"] as? Double ?? 0
                 return LeaderboardEntry(
                     uid: doc.documentID,
@@ -66,6 +69,35 @@ final class ChallengeStore: ObservableObject {
         guard let uid = Auth.auth().currentUser?.uid,
               let idx = walkingLeaderboard.firstIndex(where: { $0.uid == uid }) else { return nil }
         return idx + 1
+    }
+
+    /// Whether the current user has opted into the all-time walking board.
+    @Published var onWalkingBoard = true
+
+    func loadWalkingOptIn() async {
+        guard let uid = Auth.auth().currentUser?.uid else { return }
+        let doc = try? await db.collection("users").document(uid).getDocument()
+        onWalkingBoard = doc?.data()?["onWalkingBoard"] as? Bool ?? true
+    }
+
+    /// Set the all-time walking opt-in. Writes the profile (source of truth) and
+    /// the public stats doc so the board updates right away.
+    func setWalkingOptIn(_ on: Bool) async {
+        guard let uid = Auth.auth().currentUser?.uid else { return }
+        onWalkingBoard = on
+        do {
+            try await db.collection("users").document(uid)
+                .setData(["onWalkingBoard": on], merge: true)
+            // Only touch the stats doc if it already exists (don't create an empty one).
+            let stats = try await db.collection("walkerStats").document(uid).getDocument()
+            if stats.exists {
+                try await db.collection("walkerStats").document(uid)
+                    .setData(["onWalkingBoard": on], merge: true)
+            }
+            await loadWalkingLeaderboard()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
     }
 
     // MARK: Parsing
@@ -108,8 +140,10 @@ final class ChallengeStore: ObservableObject {
         do {
             let snap = try await db.collection("challenges").document(challenge.id)
                 .collection("enrollments").getDocuments()
-            let entries = snap.documents.map { doc -> LeaderboardEntry in
+            let entries = snap.documents.compactMap { doc -> LeaderboardEntry? in
                 let d = doc.data()
+                // Only show people who opted in. Default true for older enrollments.
+                guard d["onLeaderboard"] as? Bool ?? true else { return nil }
                 return LeaderboardEntry(
                     uid: doc.documentID,
                     name: d["name"] as? String ?? "Walker",
@@ -134,7 +168,9 @@ final class ChallengeStore: ObservableObject {
 
     /// Enroll, counting the user's existing walks inside the challenge window so
     /// joining mid-month keeps progress already made (scored by the rank metric).
-    func enroll(in challenge: Challenge, existingWalks: [Walk]) async {
+    /// `onLeaderboard` records whether the user agreed to be shown on this
+    /// challenge's public leaderboard.
+    func enroll(in challenge: Challenge, existingWalks: [Walk], onLeaderboard: Bool) async {
         guard let user = Auth.auth().currentUser else { return }
         busyID = challenge.id
         defer { busyID = nil }
@@ -146,6 +182,7 @@ final class ChallengeStore: ObservableObject {
                 "name": profile.data()?["name"] as? String ?? "",
                 "email": profile.data()?["email"] as? String ?? "",
                 "score": startScore,
+                "onLeaderboard": onLeaderboard,
                 "enrolledAt": FieldValue.serverTimestamp(),
                 "updatedAt": FieldValue.serverTimestamp()
             ]
@@ -158,22 +195,13 @@ final class ChallengeStore: ObservableObject {
         }
     }
 
-    /// A walk's contribution to a challenge for a single metric.
-    private static func value(of metric: Metric, distanceMeters: Double?, photoCount: Int) -> Double {
-        switch metric {
-        case .miles:  return (distanceMeters ?? 0) / Metric.metersPerMile
-        case .walks:  return 1
-        case .photos: return Double(photoCount)
-        }
-    }
-
     /// Sum of the user's in-window walks, scored by the challenge's rank metric.
     /// A walk counts toward a challenge only when its start is inside the window.
     static func backfillScore(for challenge: Challenge, from walks: [Walk]) -> Double {
         guard let metric = challenge.effectiveRankMetric else { return 0 }
         let inWindow = walks.filter { $0.start >= challenge.startDate && $0.start <= challenge.endDate }
         return inWindow.reduce(0) { total, walk in
-            total + value(of: metric, distanceMeters: walk.distanceMeters, photoCount: walk.photoURLs.count)
+            total + metric.value(distanceMeters: walk.distanceMeters, photoCount: walk.photoURLs.count)
         }
     }
 
@@ -201,9 +229,11 @@ final class ChallengeStore: ObservableObject {
         for challenge in challenges where enrolledIDs.contains(challenge.id) {
             guard challenge.hasLeaderboard, let metric = challenge.effectiveRankMetric else { continue }
             guard date >= challenge.startDate && date <= challenge.endDate else { continue }
-            let increment = Self.value(of: metric, distanceMeters: distanceMeters, photoCount: photoCount)
+            let increment = metric.value(distanceMeters: distanceMeters, photoCount: photoCount)
             guard increment > 0 else { continue }
             do {
+                // Add this walk's contribution to the stored score, then refresh the
+                // board so the UI updates immediately — no leave/rejoin needed.
                 try await db.collection("challenges").document(challenge.id)
                     .collection("enrollments").document(uid).setData([
                         "score": FieldValue.increment(increment),

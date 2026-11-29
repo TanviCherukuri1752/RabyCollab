@@ -4,6 +4,7 @@ import SwiftUI
 
 struct RootView: View {
     @EnvironmentObject var auth: AuthManager
+    @AppStorage("appearanceMode") private var appearanceRaw = AppearanceMode.system.rawValue
 
     var body: some View {
         Group {
@@ -14,10 +15,28 @@ struct RootView: View {
             case .ready: MainTabs()
             }
         }
+        .preferredColorScheme((AppearanceMode(rawValue: appearanceRaw) ?? .system).colorScheme)
         .alert("Oops", isPresented: Binding(get: { auth.errorMessage != nil },
                                             set: { if !$0 { auth.errorMessage = nil } })) {
             Button("OK", role: .cancel) {}
         } message: { Text(auth.errorMessage ?? "") }
+    }
+}
+
+// MARK: - Logo
+
+/// Shows the RABY logo image asset ("RabyLogo") if it's in the asset catalog,
+/// otherwise falls back to an SF Symbol so the app still builds without it.
+struct RabyLogo: View {
+    var size: CGFloat = 120
+    var body: some View {
+        if UIImage(named: "RabyLogo") != nil {
+            Image("RabyLogo").resizable().scaledToFit()
+                .frame(width: size, height: size)
+        } else {
+            Image(systemName: "pawprint.circle.fill")
+                .font(.system(size: size * 0.8)).foregroundStyle(.orange)
+        }
     }
 }
 
@@ -29,8 +48,8 @@ struct LoginView: View {
     var body: some View {
         VStack(spacing: 20) {
             Spacer()
-            Image(systemName: "dog.fill").font(.system(size: 80)).foregroundStyle(.orange)
-            Text("Dog Walk").font(.largeTitle.bold())
+            RabyLogo(size: 120)
+            Text("The RABY Collab").font(.largeTitle.bold())
             Text("Log your walks. Snap your pup.").foregroundStyle(.secondary)
             Spacer()
             Button { Task { await auth.signInWithGoogle() } } label: {
@@ -87,7 +106,7 @@ struct ProfileSetupView: View {
                 }
                 Section {
                     DatePicker("Date of birth", selection: $birthDate,
-                               in: ...Date(), displayComponents: .date)
+                               in: ...Date(), displayedComponents: .date)
                     if !oldEnough {
                         Text("You must be at least \(AuthManager.minimumAge) years old to use this app.")
                             .font(.footnote).foregroundStyle(.red)
@@ -141,8 +160,7 @@ struct HomeView: View {
     var body: some View {
         VStack {
             Spacer()
-            Image(systemName: "pawprint.circle.fill")
-                .font(.system(size: 72)).foregroundStyle(.orange)
+            RabyLogo(size: 160)
             Text("Welcome").font(.system(size: 44, weight: .bold))
             Text("The RABY Collab").font(.title3).foregroundStyle(.secondary)
             Spacer()
@@ -173,6 +191,8 @@ struct WalkView: View {
 
     @State private var startDate: Date?
     @State private var trackDistance = true
+    @State private var manualEntry = false
+    @State private var manualMilesText = ""
     @State private var photos: [UIImage] = []
     @State private var note = ""
     @State private var showCamera = false
@@ -186,10 +206,19 @@ struct WalkView: View {
                     Text(ctx.date.timeIntervalSince(startDate).clock)
                         .font(.system(size: 56, weight: .bold, design: .rounded)).monospacedDigit()
                 }
-                if trackDistance {
+                if manualEntry {
+                    HStack {
+                        TextField("Miles walked", text: $manualMilesText)
+                            .keyboardType(.decimalPad)
+                            .textFieldStyle(.roundedBorder)
+                        Text("mi").foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal)
+                } else if trackDistance {
                     Text(tracker.distanceMeters.milesText).font(.title2)
                     if tracker.denied {
-                        Text("Location is off, so distance isn't tracked.").font(.footnote).foregroundStyle(.red)
+                        Text("Location is off. Turn on manual entry below or allow location.")
+                            .font(.footnote).foregroundStyle(.red)
                     }
                 }
                 photoStrip
@@ -209,7 +238,11 @@ struct WalkView: View {
             } else {
                 Image(systemName: "pawprint.fill").font(.system(size: 70)).foregroundStyle(.orange)
                 if let savedMessage { Text(savedMessage).foregroundStyle(.green) }
-                Toggle("Track distance", isOn: $trackDistance).padding(.horizontal)
+                Toggle("Track distance with GPS", isOn: $trackDistance)
+                    .padding(.horizontal)
+                    .disabled(manualEntry)
+                Toggle("Enter distance manually", isOn: $manualEntry)
+                    .padding(.horizontal)
                 Button { begin() } label: {
                     Text("Start Walk").font(.title2.bold()).frame(maxWidth: .infinity)
                 }
@@ -240,15 +273,25 @@ struct WalkView: View {
         savedMessage = nil
         photos = []
         note = ""
+        manualMilesText = ""
         startDate = .now
-        if trackDistance { tracker.start() }
+        if trackDistance && !manualEntry { tracker.start() }
         UIApplication.shared.isIdleTimerDisabled = true
     }
 
     private func finish() async {
         guard let start = startDate else { return }
         tracker.stop()
-        let distance = trackDistance && !tracker.denied ? tracker.distanceMeters : nil
+        // Manual entry wins if chosen; otherwise use GPS distance when available.
+        let distance: Double?
+        if manualEntry {
+            let miles = Double(manualMilesText.trimmingCharacters(in: .whitespaces)) ?? 0
+            distance = miles > 0 ? miles * Metric.metersPerMile : nil
+        } else if trackDistance && !tracker.denied {
+            distance = tracker.distanceMeters
+        } else {
+            distance = nil
+        }
         let photoCount = photos.count
         if await store.save(start: start, end: .now, distanceMeters: distance, note: note, photos: photos) {
             // Auto-count this walk toward every open challenge the user is enrolled in.
@@ -266,6 +309,7 @@ struct WalkView: View {
 
 struct HistoryView: View {
     @EnvironmentObject var store: WalkStore
+    @State private var viewerURL: String?
 
     var body: some View {
         NavigationStack {
@@ -281,9 +325,12 @@ struct HistoryView: View {
                         ScrollView(.horizontal) {
                             HStack {
                                 ForEach(walk.photoURLs, id: \.self) { url in
-                                    AsyncImage(url: URL(string: url)) { $0.resizable().scaledToFill() }
-                                        placeholder: { Color.gray.opacity(0.2) }
-                                        .frame(width: 80, height: 80).clipShape(RoundedRectangle(cornerRadius: 8))
+                                    Button { viewerURL = url } label: {
+                                        AsyncImage(url: URL(string: url)) { $0.resizable().scaledToFill() }
+                                            placeholder: { Color.gray.opacity(0.2) }
+                                            .frame(width: 80, height: 80).clipShape(RoundedRectangle(cornerRadius: 8))
+                                    }
+                                    .buttonStyle(.plain)
                                 }
                             }
                         }
@@ -294,7 +341,72 @@ struct HistoryView: View {
             .navigationTitle("My Walks")
             .task { await store.load() }
             .refreshable { await store.load() }
+            .sheet(item: Binding(get: { viewerURL.map { IdentifiedURL(url: $0) } },
+                                 set: { viewerURL = $0?.url })) { item in
+                PhotoViewer(urlString: item.url)
+            }
         }
+    }
+}
+
+/// Wrapper so a String URL can drive a .sheet(item:).
+private struct IdentifiedURL: Identifiable { let url: String; var id: String { url } }
+
+/// Full-screen photo with a button to save it to the user's Photos library.
+struct PhotoViewer: View {
+    @Environment(\.dismiss) private var dismiss
+    let urlString: String
+    @State private var image: UIImage?
+    @State private var status: String?
+
+    var body: some View {
+        NavigationStack {
+            VStack {
+                if let image {
+                    Image(uiImage: image).resizable().scaledToFit()
+                } else {
+                    ProgressView()
+                }
+                if let status { Text(status).font(.footnote).foregroundStyle(.secondary).padding(.top, 4) }
+            }
+            .padding()
+            .navigationTitle("Photo")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        guard let image else { return }
+                        ImageSaver { ok in status = ok ? "Saved to Photos" : "Couldn't save (check Photos permission)" }
+                            .save(image)
+                    } label: { Label("Save", systemImage: "square.and.arrow.down") }
+                        .disabled(image == nil)
+                }
+            }
+            .task { await loadFull() }
+        }
+    }
+
+    private func loadFull() async {
+        guard let url = URL(string: urlString) else { return }
+        if let (data, _) = try? await URLSession.shared.data(from: url) {
+            image = UIImage(data: data)
+        }
+    }
+}
+
+/// Saves a UIImage to the Photos library and reports success via a callback.
+final class ImageSaver: NSObject {
+    private let completion: (Bool) -> Void
+    init(_ completion: @escaping (Bool) -> Void) { self.completion = completion }
+
+    func save(_ image: UIImage) {
+        UIImageWriteToSavedPhotosAlbum(image, self,
+            #selector(didFinish(_:error:contextInfo:)), nil)
+    }
+
+    @objc private func didFinish(_ image: UIImage, error: Error?, contextInfo: UnsafeRawPointer) {
+        completion(error == nil)
     }
 }
 
@@ -437,6 +549,7 @@ struct ChallengeDetailView: View {
     let challenge: Challenge
 
     @State private var showEdit = false
+    @State private var askLeaderboard = false
 
     private var enrolled: Bool { challenges.isEnrolled(challenge) }
     private var busy: Bool { challenges.busyID == challenge.id }
@@ -455,9 +568,14 @@ struct ChallengeDetailView: View {
             Section {
                 if challenge.isOpen {
                     Button {
-                        Task {
-                            if enrolled { await challenges.withdraw(from: challenge) }
-                            else { await challenges.enroll(in: challenge, existingWalks: store.walks) }
+                        if enrolled {
+                            Task { await challenges.withdraw(from: challenge) }
+                        } else if challenge.hasLeaderboard {
+                            // Ask about the leaderboard before enrolling.
+                            askLeaderboard = true
+                        } else {
+                            // No leaderboard on this challenge; just join.
+                            Task { await challenges.enroll(in: challenge, existingWalks: store.walks, onLeaderboard: false) }
                         }
                     } label: {
                         Text(busy ? "…" : (enrolled ? "Leave challenge" : "Join challenge"))
@@ -499,6 +617,18 @@ struct ChallengeDetailView: View {
             }
         }
         .sheet(isPresented: $showEdit) { ChallengeEditorView(editing: challenge) }
+        .confirmationDialog("Show your name and score on this challenge's leaderboard?",
+                            isPresented: $askLeaderboard, titleVisibility: .visible) {
+            Button("Yes, put me on the leaderboard") {
+                Task { await challenges.enroll(in: challenge, existingWalks: store.walks, onLeaderboard: true) }
+            }
+            Button("Join privately (not on leaderboard)") {
+                Task { await challenges.enroll(in: challenge, existingWalks: store.walks, onLeaderboard: false) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("You'll still take part either way. This only controls whether others see you ranked.")
+        }
     }
 }
 
@@ -607,8 +737,8 @@ struct ChallengeEditorView: View {
                 }
 
                 Section {
-                    DatePicker("Starts", selection: $start, displayComponents: .date)
-                    DatePicker("Ends", selection: $end, in: start..., displayComponents: .date)
+                    DatePicker("Starts", selection: $start, displayedComponents: .date)
+                    DatePicker("Ends", selection: $end, in: start..., displayedComponents: .date)
                 } header: {
                     Text("Date range")
                 } footer: {
@@ -662,20 +792,63 @@ struct ChallengeEditorView: View {
 
 // MARK: - Settings
 
+/// App-wide appearance choice, persisted across launches.
+enum AppearanceMode: String, CaseIterable, Identifiable {
+    case system, light, dark
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .system: return "System"
+        case .light:  return "Light"
+        case .dark:   return "Dark"
+        }
+    }
+    var colorScheme: ColorScheme? {
+        switch self {
+        case .system: return nil
+        case .light:  return .light
+        case .dark:   return .dark
+        }
+    }
+}
+
 struct SettingsView: View {
     @EnvironmentObject var auth: AuthManager
+    @EnvironmentObject var challenges: ChallengeStore
+    @AppStorage("appearanceMode") private var appearanceRaw = AppearanceMode.system.rawValue
     @State private var confirmDelete = false
+
+    private var appearance: Binding<AppearanceMode> {
+        Binding(get: { AppearanceMode(rawValue: appearanceRaw) ?? .system },
+                set: { appearanceRaw = $0.rawValue })
+    }
 
     var body: some View {
         NavigationStack {
             Form {
+                Section("Appearance") {
+                    Picker("Theme", selection: appearance) {
+                        ForEach(AppearanceMode.allCases) { Text($0.label).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                }
+
+                Section {
+                    Toggle("Show me on the all-time walking leaderboard",
+                           isOn: Binding(get: { challenges.onWalkingBoard },
+                                         set: { on in Task { await challenges.setWalkingOptIn(on) } }))
+                } header: {
+                    Text("Leaderboard")
+                } footer: {
+                    Text("Your walking miles still count whether or not you're shown here.")
+                }
+
                 Section("Privacy") {
                     Text("Only you can see your walks and photos. The app admin can see walk stats and photos to run the service.")
                         .font(.footnote)
                 }
                 Section("Contact") {
-                    Text("Email: ADMIN_EMAIL_HERE")
-                    Text("Phone: ADMIN_PHONE_HERE")
+                    Text("Email: therabycollab@gmail.com")
                 }
                 Section {
                     Button("Sign Out") { auth.signOut() }
@@ -683,6 +856,7 @@ struct SettingsView: View {
                 }
             }
             .navigationTitle("Settings")
+            .task { await challenges.loadWalkingOptIn() }
             .confirmationDialog("Delete your account and all walks?", isPresented: $confirmDelete,
                                 titleVisibility: .visible) {
                 Button("Delete", role: .destructive) { Task { await auth.deleteAccount() } }

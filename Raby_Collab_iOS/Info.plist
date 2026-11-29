@@ -8,12 +8,35 @@
 			<key>CFBundleTypeRole</key>
 			<string>Editor</string>
 			<key>CFBundleURLName</key>
-			<string>com.rabycollab.dogwalk</string>
+			<string>google-sign-in</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
 				<string>com.googleusercontent.apps.1045772011951-89ep99rf1ul9nlton4ua3nmu5o4j64pa</string>
 			</array>
 		</dict>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLName</key>
+			<string>facebook-login</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>fb3069493666715382</string>
+			</array>
+		</dict>
 	</array>
+	<key>FacebookAppID</key>
+	<string>3069493666715382</string>
+	<key>FacebookClientToken</key>
+	<string>86bee130d45894bc8484eb6e5a953bbb</string>
+	<key>FacebookDisplayName</key>
+	<string>The Raby Collab</string>
+	<key>LSApplicationQueriesSchemes</key>
+	<array>
+		<string>fbapi</string>
+		<string>fb-messenger-share-api</string>
+	</array>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Save your dog walk photos to your Photos library.</string>
 </dict>
 </plist>
